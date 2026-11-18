@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+output/
+*.state.json
+*.xlsx
+*.xls
+!examples/*.xlsx
