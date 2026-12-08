@@ -184,14 +184,17 @@ def enrichment_rows(herbs: Set[str], candidates: Iterable[str], ontology: Ontolo
             "超几何p值": p, "BH-FDR": np.nan, "参与BH校正": use_bh,
             "BH检验项数": 0, "计算状态": state,
         })
-        for threshold in thresholds:
-            row[f"p<{threshold:g}"] = bool(np.isfinite(p) and p < threshold)
         rows.append(row)
     tested = [row for row in rows if row["参与BH校正"]]
     for row in rows:
         row["BH检验项数"] = len(tested)
     for row, q in zip(tested, bh_adjust([r["超几何p值"] for r in tested])):
         row["BH-FDR"] = float(q)
+    for row in rows:
+        for threshold in thresholds:
+            row[f"BH-FDR<{threshold:g}"] = bool(
+                np.isfinite(row["BH-FDR"]) and row["BH-FDR"] < threshold
+            )
     return rows
 
 
@@ -308,7 +311,7 @@ def run(args) -> Path:
     save_csv(output / "00_方剂输入与匹配.csv", inputs, list(inputs[0]))
     save_background(output, ontology, fixed)
     save_csv(output / "04_baseline完整频数.csv", baseline_rows, BASE_COLUMNS)
-    enrich_columns = ENRICH_COLUMNS + [f"p<{P_THRESHOLD:g}"]
+    enrich_columns = ENRICH_COLUMNS + [f"BH-FDR<{P_THRESHOLD:g}"]
     save_csv(output / "05_全功效完整富集结果.csv", all_rows, enrich_columns)
     save_csv(output / "06_固定层级完整富集结果.csv", fixed_rows, enrich_columns)
     for effect in sorted(fixed - ontology.children.keys()):
@@ -328,7 +331,7 @@ def run(args) -> Path:
             "fixed_candidates": "固定层级清单全部术语，保留零命中记录",
             "baseline": "直接标注、按不同药物计频数，所有出现过的功效均为候选",
             "bh": "每方剂每方法分别校正；固定层级版只对k>0项校正，其余q留空",
-            "selection": "仅依据未舍入的原始p值<0.05；BH结果不参与筛选",
+            "selection": "显著性标记依据未舍入的BH-FDR<0.05；空BH值不纳入",
             "unmatched_standard": "保留分母，不进行同义词或模糊匹配",
         },
         "counts": {"prescriptions": len(frame), "ontology_terms": len(ontology.children),
@@ -346,7 +349,7 @@ def run(args) -> Path:
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--prescriptions", type=Path, default=ROOT / "data/raw/方剂数据.xlsx")
-    parser.add_argument("--ontology", type=Path, default=ROOT / "data/raw/TCMEFO_V7_260609_本体术语编码.xlsx")
+    parser.add_argument("--ontology", type=Path, default=ROOT / "data/raw/TCMEFO_本体术语编码.xlsx")
     parser.add_argument("--fixed-effects", type=Path, default=ROOT / "data/raw/固定层级富集术语.xlsx")
     parser.add_argument("--output-dir", type=Path, help="独立的空输出目录；默认自动生成带时间戳的目录")
     parser.add_argument("--name-column", default="方名")

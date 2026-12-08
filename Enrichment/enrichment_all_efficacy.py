@@ -382,7 +382,7 @@ def benjamini_hochberg_correction(
     q_final = np.empty_like(p_array)
     q_final[sorted_idx] = q_values
     
-    return np.round(q_final, precision)
+    return np.round(np.minimum(q_final, 1.0), precision)
 
 
 # ====================== 5. 主流程 ======================
@@ -487,10 +487,10 @@ def main():
             for enrich_item, fdr in zip(enrich_results, fdr_values):
                 enrich_item["BH-FDR"] = fdr
             
-            # 按超几何p值排序
+            # 按 BH 校正值排序，再按原始 p 值和功效名称处理并列
             enrich_results_sorted = sorted(
                 enrich_results,
-                key=lambda x: x["超几何p值"]
+                key=lambda x: (x["BH-FDR"], x["超几何p值"], x["功效名称"])
             )
             
             # 合并基础信息和富集结果

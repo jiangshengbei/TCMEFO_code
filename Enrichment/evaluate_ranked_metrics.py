@@ -27,10 +27,10 @@ HIERARCHICAL = "本体一对一匹配"
 P_THRESHOLD = 0.05
 BASELINE_MINIMUM = 1
 RANK_SCORES = ["Recall@k", "Precision@k", "F1@k", "Jaccard@k"]
-GROUP_COLUMNS = ["分析方法", "p值比较符", "p值阈值", "频数阈值", "匹配方式"]
+GROUP_COLUMNS = ["分析方法", "p值类型", "p值比较符", "p值阈值", "频数阈值", "匹配方式"]
 RANK_COLUMNS = IDENTITY + [
-    "分析方法", "p值比较符", "p值阈值", "频数阈值", "排序位置", "功效名称", "排序分数",
-    "分数越小越优", "原始p值", "支持药物数",
+    "分析方法", "p值类型", "p值比较符", "p值阈值", "频数阈值", "排序位置", "功效名称", "排序分数",
+    "分数越小越优", "原始p值", "BH-FDR", "支持药物数",
 ]
 DETAIL_COLUMNS = IDENTITY + GROUP_COLUMNS + [
     "k", "标准功效数", "候选预测总数", "实际预测数", "Precision分母", "命中数TP",
@@ -120,15 +120,16 @@ def rank_candidates(frame: pd.DataFrame, method: str) -> Dict[str, List[RankedTe
         for fid, term, frequency in selected[columns].itertuples(index=False, name=None):
             groups[fid].append(RankedTerm(term, float(frequency), int(frequency)))
     else:
-        p = pd.to_numeric(frame["超几何p值"], errors="coerce")
-        selected = frame[(frame["计算状态"] == "已计算") & p.notna()
-                         & (p < P_THRESHOLD) & (frame["处方命中数k"] > 0)].copy()
-        selected = selected.sort_values(["方剂ID", "超几何p值", "处方命中数k", "功效名称"],
+        q = pd.to_numeric(frame["BH-FDR"], errors="coerce")
+        selected = frame[(frame["计算状态"] == "已计算") & q.notna()
+                         & (q < P_THRESHOLD) & (frame["处方命中数k"] > 0)].copy()
+        selected["BH-FDR"] = q.loc[selected.index]
+        selected = selected.sort_values(["方剂ID", "BH-FDR", "处方命中数k", "功效名称"],
                                         ascending=[True, True, False, True], kind="stable")
-        columns = ["方剂ID", "功效名称", "超几何p值", "处方命中数k"]
+        columns = ["方剂ID", "功效名称", "BH-FDR", "超几何p值", "处方命中数k"]
         groups = defaultdict(list)
-        for fid, term, p_value, support in selected[columns].itertuples(index=False, name=None):
-            groups[fid].append(RankedTerm(term, float(p_value), int(support), float(p_value)))
+        for fid, term, q_value, p_value, support in selected[columns].itertuples(index=False, name=None):
+            groups[fid].append(RankedTerm(term, float(q_value), int(support), float(p_value)))
     return dict(groups)
 
 
@@ -142,7 +143,8 @@ def detail_row(identity: dict, method: str, threshold: Optional[float],
     matched_predictions = {pair[0] for pair in pairs}
     matched_standards = {pair[1] for pair in pairs}
     row = dict(identity, **{
-        "分析方法": method, "p值比较符": "<" if threshold is not None else None, "p值阈值": threshold,
+        "分析方法": method, "p值类型": "BH-FDR" if threshold is not None else None,
+        "p值比较符": "<" if threshold is not None else None, "p值阈值": threshold,
         "频数阈值": BASELINE_MINIMUM if method == BASELINE else None, "匹配方式": HIERARCHICAL,
         "标准功效数": len(standards), "实际预测数": len(terms), "命中数TP": tp,
         "未匹配预测数FP": len(terms) - tp, "未命中标准数FN": len(standards) - tp,
@@ -193,9 +195,9 @@ def compare_with_baseline(summary: List[dict]) -> List[dict]:
             fixed_value = values[(FIXED, k)][metric]
             result.append({
                 "k": k, "指标": metric, "Baseline": baseline,
-                "全功效_p<0.05": all_value,
+                "全功效_BH-FDR<0.05": all_value,
                 "全功效减Baseline_百分点": (all_value - baseline) * 100,
-                "固定层级_p<0.05": fixed_value,
+                "固定层级_BH-FDR<0.05": fixed_value,
                 "固定层级减Baseline_百分点": (fixed_value - baseline) * 100,
             })
     return result
@@ -238,7 +240,7 @@ def run(args) -> Path:
     children = hierarchy.groupby("上位功效")["下位功效"].agg(set).to_dict()
     baseline = pd.read_csv(files["baseline"], keep_default_na=False)
     column_types = {"方剂ID": str, "功效名称": str}
-    columns = ["方剂ID", "功效名称", "超几何p值", "处方命中数k", "计算状态"]
+    columns = ["方剂ID", "功效名称", "超几何p值", "BH-FDR", "处方命中数k", "计算状态"]
     all_terms = pd.read_csv(files["all"], dtype=column_types, usecols=columns, float_precision="round_trip")
     fixed_terms = pd.read_csv(files["fixed"], dtype=column_types, usecols=columns, float_precision="round_trip")
     known_ids = set(frame["方剂ID"])
@@ -257,18 +259,21 @@ def run(args) -> Path:
     detail, ranking_rows = [], []
     for method, threshold, data in configs:
         groups = rank_candidates(data, method)
-        print(f"评价 {method} / p={threshold}，方剂数={len(frame)}", flush=True)
+        print(f"评价 {method} / BH-FDR阈值={threshold}，方剂数={len(frame)}", flush=True)
         for record in frame.to_dict("records"):
             identity = {key: record[key] for key in IDENTITY}
             standards = set(split_terms(record["标准功效集合"]))
             ranking = groups.get(record["方剂ID"], [])
             for rank, candidate in enumerate(ranking, start=1):
                 ranking_rows.append(dict(identity, **{
-                    "分析方法": method, "p值比较符": "<" if threshold is not None else None, "p值阈值": threshold,
+                    "分析方法": method, "p值类型": "BH-FDR" if threshold is not None else None,
+                    "p值比较符": "<" if threshold is not None else None, "p值阈值": threshold,
                     "频数阈值": BASELINE_MINIMUM if method == BASELINE else None,
                     "排序位置": rank, "功效名称": candidate.term,
                     "排序分数": candidate.score, "分数越小越优": method != BASELINE,
-                    "原始p值": candidate.p_value, "支持药物数": candidate.support,
+                    "原始p值": candidate.p_value,
+                    "BH-FDR": candidate.score if method != BASELINE else None,
+                    "支持药物数": candidate.support,
                 }))
             for k in args.k_values:
                 detail.append(detail_row(identity, method, threshold,
@@ -285,7 +290,7 @@ def run(args) -> Path:
     metadata = {
         "source_directory": str(source), "source_files_sha256": input_hashes,
         "script_sha256": sha256(Path(__file__)), "python": platform.python_version(),
-        "parameters": {"k_values": args.k_values, "p_threshold": P_THRESHOLD,
+        "parameters": {"k_values": args.k_values, "p_value_type": "BH-FDR", "p_threshold": P_THRESHOLD,
                        "p_comparison": "<", "baseline_min": BASELINE_MINIMUM},
         "definitions": {
             "Precision@k": "TP/k；不足k项时分母仍为k，不补入未达阈值的术语",
@@ -293,8 +298,8 @@ def run(args) -> Path:
             "F1@k": "Precision@k与Recall@k的调和平均；均为0时记0",
             "Jaccard@k": "TP/(实际前k预测数+标准功效数-TP)，使用真实集合，不计缺失空位",
             "hierarchical": "预测词同名或为标准功效下位词，采用一对一最大基数匹配；与此前多对多覆盖率不同",
-            "selection": "富集结果采用完整精度原始p<0.05；baseline使用所有出现过的直接功效",
-            "ties": "Baseline按频数降序、术语名升序；富集按原始p升序、命中药物数降序、术语名升序；不使用标准答案破同分",
+            "selection": "富集结果采用完整精度BH-FDR<0.05；baseline使用所有出现过的直接功效",
+            "ties": "Baseline按频数降序、术语名升序；富集按BH-FDR升序、命中药物数降序、术语名升序；不使用标准答案破同分",
             "empty_standard": "保留明细，指标留空，不参与均值",
             "empty_prediction": "有标准功效但无预测时，所有指标记0",
             "aggregation": "各指标均为有效方剂的宏平均；F1先逐方剂计算再平均",
